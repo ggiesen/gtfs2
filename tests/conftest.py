@@ -251,15 +251,42 @@ def timezone_behind_utc() -> str:
 
 
 @pytest.fixture
-def gtfs_dir(hass, tmp_path: Path) -> str:
-    """Return the datasource directory name, relative to the HA config dir.
+def gtfs_dir(hass, request):
+    """A datasource directory private to this test, removed afterwards.
 
-    ``gtfs_helper`` resolves this with ``hass.config.path()``, so it must be a
-    plain name rather than an absolute path.
+    ``gtfs_helper`` resolves the datasource location with
+    ``hass.config.path(gtfs_dir)``, so this has to be a plain name relative to the
+    Home Assistant config directory rather than a ``tmp_path``.
+
+    That config directory is **shared across the whole session** and lives inside
+    the installed ``pytest_homeassistant_custom_component`` package. A single
+    shared ``gtfs2`` directory there has three consequences worth avoiding:
+
+    * ``pygtfs.append_feed`` appends, so any filename reuse means one test reads
+      another's trips. Unique filenames alone leave that one sanitisation
+      collision away from returning.
+    * Nothing cleans it, so feeds accumulate across runs indefinitely.
+    * The files are written into site-packages, where they outlive the test
+      session and would be silently discarded by a reinstall.
+
+    A directory per test removes all three: isolation no longer depends on naming,
+    and teardown bounds the disk use.
     """
-    directory = Path(hass.config.path("gtfs2"))
+    import shutil
+
+    safe = re.sub(r"[^A-Za-z0-9_]+", "_", request.node.name)[:80]
+    name = f"gtfs2_{safe}"
+    directory = Path(hass.config.path(name))
+    if directory.exists():  # residue from an interrupted earlier run
+        shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True, exist_ok=True)
-    return "gtfs2"
+
+    yield name
+
+    # make_schedule depends on this fixture, so its teardown (which disposes the
+    # SQLAlchemy engines) has already run by the time we get here and no handles
+    # remain open on the sqlite files.
+    shutil.rmtree(directory, ignore_errors=True)
 
 
 @pytest.fixture
