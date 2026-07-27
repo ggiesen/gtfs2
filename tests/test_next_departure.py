@@ -37,7 +37,8 @@ def _service_running_today() -> CalendarEntry:
     yields nothing at all. Building the calendar around the real current day
     keeps that from silently emptying the result on, say, a Saturday.
     """
-    weekday = datetime.date.today().strftime("%A").lower()
+    import homeassistant.util.dt as dt_util
+    weekday = dt_util.now().strftime("%A").lower()
     kwargs = {
         day: 0
         for day in (
@@ -133,7 +134,12 @@ async def test_offset_moves_the_window_forward(hass, make_schedule, make_data):
     Pins existing behaviour. The offset exists so a user can exclude departures
     they could not physically reach, which only works if it actually filters.
     """
-    now = datetime.datetime.now()
+    # Home Assistant's clock, not the process's. The test runner pins TZ=UTC so
+    # that a faked instant is unambiguous, which makes a naive now() differ from
+    # the timezone the feed and the integration are working in.
+    import homeassistant.util.dt as dt_util
+
+    now = dt_util.now()
     soon = (now + datetime.timedelta(minutes=20)).strftime("%H:%M:00")
     later = (now + datetime.timedelta(minutes=90)).strftime("%H:%M:00")
     if not (now.hour < 22):

@@ -113,8 +113,11 @@ async def test_calendar_dates_only_feed_places_todays_and_tomorrows_trips_correc
         trip_ids[i]: _local_date(stamp, hass) for i, stamp in enumerate(departures)
     }
 
-    assert placed.get("TODAY") == datetime.date.today()
-    assert placed.get("TOMORROW") == datetime.date.today() + datetime.timedelta(days=1)
+    import homeassistant.util.dt as dt_util
+
+    ha_today = dt_util.now().date()
+    assert placed.get("TODAY") == ha_today
+    assert placed.get("TOMORROW") == ha_today + datetime.timedelta(days=1)
 
 
 async def test_calendar_dates_only_feed_labels_a_next_day_departure_as_tomorrow(
@@ -186,7 +189,9 @@ async def test_calendar_dates_removal_suppresses_tomorrows_departure(
 
     trip_ids = result.get("next_departures_trip_id") or []
     departures = result.get("next_departures") or []
-    tomorrow_date = datetime.date.today() + datetime.timedelta(days=1)
+    import homeassistant.util.dt as dt_util
+
+    tomorrow_date = dt_util.now().date() + datetime.timedelta(days=1)
 
     offered_tomorrow = [
         trip_ids[i]
@@ -211,7 +216,8 @@ async def test_calendar_dates_addition_creates_service_on_a_dark_day(
     test above: exception_type 1 must be honoured even when calendar.txt says the
     service does not run today. Agencies use this for holiday timetables.
     """
-    weekday = datetime.date.today().strftime("%A").lower()
+    import homeassistant.util.dt as dt_util
+    weekday = dt_util.now().strftime("%A").lower()
     dark = {
         day: 0
         for day in (

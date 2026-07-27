@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import datetime
 import itertools
+import os
 import logging
 import re
 from pathlib import Path
@@ -113,36 +114,46 @@ def _fmt(day: datetime.date) -> str:
     return day.strftime("%Y%m%d")
 
 
-@pytest.fixture
-def today() -> str:
-    """Today's date as GTFS writes it.
+def _ha_today(hass) -> datetime.date:
+    """Today's date in Home Assistant's configured timezone.
 
-    Deliberately the *local* date, matching ``dt_util.now()``. Where a test needs
-    the date SQLite would see, it should say so explicitly rather than assume the
-    two agree; see the module docstring.
+    Deliberately not ``datetime.date.today()``. That returns the date in the
+    *process* timezone, and ``scripts/run-tests.sh`` sets ``TZ=UTC`` so a pinned
+    clock is unambiguous. The feeds and Home Assistant run on a real timezone, so
+    the two disagree for part of every day -- which is the very confusion these
+    tests exist to catch. Deriving from ``dt_util.now()`` keeps the fixtures
+    consistent with the code under test.
     """
-    return _fmt(datetime.date.today())
+    import homeassistant.util.dt as dt_util
+
+    return dt_util.now().date()
 
 
 @pytest.fixture
-def tomorrow() -> str:
-    return _fmt(datetime.date.today() + datetime.timedelta(days=1))
+def today(hass) -> str:
+    """Today's date as GTFS writes it, in Home Assistant's timezone."""
+    return _fmt(_ha_today(hass))
 
 
 @pytest.fixture
-def yesterday() -> str:
-    return _fmt(datetime.date.today() - datetime.timedelta(days=1))
+def tomorrow(hass) -> str:
+    return _fmt(_ha_today(hass) + datetime.timedelta(days=1))
 
 
 @pytest.fixture
-def weekday_column() -> str:
+def yesterday(hass) -> str:
+    return _fmt(_ha_today(hass) - datetime.timedelta(days=1))
+
+
+@pytest.fixture
+def weekday_column(hass) -> str:
     """Lowercase weekday name, which is how calendar.txt names its columns.
 
     ``get_next_departure`` interpolates this straight into SQL as
     ``calendar.{weekday}``, so a feed whose calendar row does not enable today's
     column produces no departures at all.
     """
-    return datetime.date.today().strftime("%A").lower()
+    return _ha_today(hass).strftime("%A").lower()
 
 
 #: Timezone used by both Home Assistant and the default synthetic feed.
@@ -177,6 +188,86 @@ _SKEWED_ZONES = (
     "America/Anchorage",  # UTC-9/8
     "America/Los_Angeles",  # UTC-8/7
 )
+
+
+def _faketime_works() -> bool:
+    """Detect whether the process is running under libfaketime.
+
+    Checked by behaviour rather than by inspecting ``LD_PRELOAD``: the variable
+    can be set without the library loading, and the library can be loaded through
+    other means. Either way what matters is whether setting ``FAKETIME`` actually
+    moves the clock.
+
+    ``FAKETIME_NO_CACHE=1`` is what makes the value re-read on every call, which is
+    what allows one pytest process to visit many instants.
+    """
+    import sqlite3
+
+    probe = "@2001-02-03 04:05:06"
+    previous = os.environ.get("FAKETIME")
+    try:
+        os.environ["FAKETIME"] = probe
+        moved = datetime.datetime.now().year == 2001
+        # SQLite reads the clock in C, so confirm it followed too. That is the
+        # whole reason for using libfaketime instead of freezegun.
+        with sqlite3.connect(":memory:") as connection:
+            sqlite_year = connection.execute("select strftime('%Y','now')").fetchone()[0]
+        return moved and sqlite_year == "2001"
+    finally:
+        if previous is None:
+            os.environ.pop("FAKETIME", None)
+        else:
+            os.environ["FAKETIME"] = previous
+
+
+@pytest.fixture(scope="session")
+def faketime_available() -> bool:
+    return _faketime_works()
+
+
+@pytest.fixture
+def fake_clock(faketime_available):
+    """Pin the process clock, for Python *and* SQLite, to a given UTC instant.
+
+    ``get_next_departure`` compares dates computed in Python against dates
+    computed by SQLite. ``freezegun`` cannot help, because it patches Python's
+    time functions and SQLite reads the system clock through libc. libfaketime
+    intercepts at that level instead, so both agree.
+
+    That removes the constraint the rest of this suite was written around, and with
+    it a whole category of conditional skipping: DST boundaries, UTC rollover in
+    both directions, and end-of-validity dates all become reachable at any hour of
+    any day.
+
+    Requires the suite to be launched under the preload, for example::
+
+        LD_PRELOAD=/usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1 \\
+        FAKETIME_NO_CACHE=1 TZ=UTC pytest
+
+    ``scripts/run-tests.sh`` does this. Without it, tests using this fixture skip
+    rather than fail: the suite stays useful, and the dependency stays optional.
+
+    The runner sets ``TZ=UTC`` so the instant passed here is unambiguously UTC.
+    Home Assistant's own timezone is separate, set with
+    ``hass.config.async_set_time_zone``, which is what makes "01:30 local on a
+    spring-forward morning" expressible.
+    """
+    if not faketime_available:
+        pytest.skip(
+            "needs libfaketime; run via scripts/run-tests.sh, or "
+            "apt install faketime"
+        )
+
+    applied: list[str] = []
+
+    def _set(utc_instant: str) -> None:
+        """``utc_instant`` is 'YYYY-MM-DD HH:MM:SS', interpreted as UTC."""
+        os.environ["FAKETIME"] = "@" + utc_instant
+        applied.append(utc_instant)
+
+    yield _set
+
+    os.environ.pop("FAKETIME", None)
 
 
 def _zone_skewed(direction: int) -> str | None:
