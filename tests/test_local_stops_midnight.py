@@ -200,18 +200,27 @@ async def test_post_midnight_departure_is_filed_under_tomorrow(
 
 @pytest.mark.parametrize("timezone", list(CITIES))
 async def test_ordinary_daytime_departure_stays_on_today(
-    hass, local_stop_setup, timezone
+    hass, local_stop_setup, fake_clock, timezone
 ):
     """The control: a plain mid-evening departure is still today's.
 
     Without this, a fix that labelled *everything* tomorrow would satisfy the test
     above. Pins the other direction.
+
+    The clock is pinned rather than read, so the test does not depend on what hour
+    the suite runs at. Reading the real clock made this fail whenever the chosen
+    city happened to be just past midnight -- a genuine flake, and the reason
+    libfaketime is worth the dependency.
     """
+    # 10:00 UTC puts all three cities in the same local day with room before
+    # midnight: Vancouver 03:00, Paris 12:00, Sydney 20:00. Chosen deliberately --
+    # 12:00 UTC lands Sydney on 22:00 and the test skips.
+    fake_clock("2026-06-10 10:00:00")
     await hass.config.async_set_time_zone(timezone)
     zone = zoneinfo.ZoneInfo(timezone)
-    now = datetime.datetime.now(zone)
+    now = datetime.datetime.now(datetime.timezone.utc).astimezone(zone)
     if now.hour >= 22:
-        pytest.skip("needs headroom before midnight for a same-day departure")
+        pytest.skip("pinned instant leaves no headroom before local midnight")
 
     departure = (now + datetime.timedelta(minutes=45)).strftime("%H:%M:00")
     coordinator = local_stop_setup(timezone, departure)
