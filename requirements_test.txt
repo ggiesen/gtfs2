@@ -1,0 +1,18 @@
+# Test-only dependencies.
+#
+# pytest-homeassistant-custom-component pins pytest, pytest-asyncio and a
+# matching Home Assistant core, so it must lead. Its version tracks HA releases:
+# bump it when the integration's minimum HA version moves, not independently.
+pytest-homeassistant-custom-component>=0.13
+pytest>=8.0
+
+# The integration's own runtime requirements, needed because the tests import it
+# and exercise real SQL rather than mocking the database layer. Kept in step
+# with custom_components/gtfs2/manifest.json.
+pygtfs==0.1.9
+gtfs-realtime-bindings==1.0.0
+protobuf
+
+# Used by the datasource-download tests to simulate HTTP failures without
+# reaching the network.
+responses>=0.25
