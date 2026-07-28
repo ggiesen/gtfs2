@@ -54,6 +54,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           cache: pip
+          # Required: setup-python's pip cache looks only for requirements.txt or
+          # pyproject.toml by default and hard-errors when it finds neither.
+          cache-dependency-path: requirements_test.txt
 
       - name: Install libfaketime
         # The suite controls the clock through LD_PRELOAD rather than freezegun,
