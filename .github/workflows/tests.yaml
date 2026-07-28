@@ -1,0 +1,175 @@
+name: Tests
+
+on:
+  schedule:
+    # 05:20 UTC daily. Off the hour because scheduled jobs bunch up on the hour
+    # and get delayed; off 00:00 so it does not collide with the existing
+    # validate and auto_stale schedules.
+    - cron: "20 5 * * *"
+  workflow_dispatch:
+    inputs:
+      real_feeds:
+        description: "Also download and exercise real agency feeds"
+        type: boolean
+        default: false
+      no_known_failures:
+        description: "Report the known reproductions as plain failures"
+        type: boolean
+        default: false
+
+# A manual run started while the nightly one is going should win.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: "pytest (Python ${{ matrix.python }} / HA ${{ matrix.ha }})"
+    runs-on: ubuntu-latest
+    strategy:
+      # Both halves of the matrix should report even when one fails: the whole
+      # point of running two is to see which environments disagree.
+      fail-fast: false
+      matrix:
+        include:
+          # pytest-homeassistant-custom-component pins an exact Home Assistant
+          # version, and HA 2026.7.x requires Python >= 3.14.2. So on 3.12 pip
+          # resolves *backwards* to HA 2025.1.4 rather than failing. That is not a
+          # mistake to correct -- it is two real environments from one requirements
+          # file, and it has already caught a divergence that only appeared on
+          # 3.14. The `ha` value here is documentation; the resolver decides.
+          - python: "3.12"
+            ha: "2025.1.4"
+          - python: "3.14"
+            ha: "2026.7.4"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install libfaketime
+        # The suite controls the clock through LD_PRELOAD rather than freezegun,
+        # because gtfs_helper builds SQL containing date('now') and SQLite reads
+        # the clock through libc, where freezegun cannot reach. Without this the
+        # DST, timezone and calendar tests skip instead of running -- and a
+        # silently reduced suite still reports green, which is the failure mode
+        # this workflow exists to prevent. Hence the verification step below.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y faketime
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements_test.txt
+
+      - name: Record the resolved environment
+        # Which Home Assistant actually got installed is the single most useful
+        # thing in the log when the two matrix legs disagree.
+        run: |
+          python --version
+          pip show homeassistant | grep -i '^version' || true
+          pip show pytest-homeassistant-custom-component | grep -i '^version' || true
+
+      - name: Verify the clock is actually controllable
+        # Fail loudly rather than degrading to a smaller suite. run-tests.sh warns
+        # and continues when libfaketime is missing, which is right for a laptop
+        # and wrong for CI.
+        run: |
+          if ! ls /usr/lib/*/faketime/libfaketime.so.1 >/dev/null 2>&1; then
+            echo "::error::libfaketime not found; the suite would silently skip its clock-dependent tests"
+            exit 1
+          fi
+
+      - name: Cache real agency feeds
+        # Only consulted when real feeds are requested, but harmless otherwise.
+        # Keyed by week so the cache refreshes without being useless: agencies
+        # republish on their own cadence and a permanently pinned copy would stop
+        # being "real data" fairly quickly.
+        if: ${{ inputs.real_feeds }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/gtfs2-test-feeds
+          key: gtfs-feeds-${{ github.run_id }}
+          restore-keys: gtfs-feeds-
+
+      - name: Run the suite
+        env:
+          # Pinning the process timezone to UTC makes a faked instant unambiguous
+          # and keeps the two matrix legs comparable. Several tests deliberately
+          # move it themselves to reproduce timezone skew.
+          TZ: UTC
+        run: |
+          ARGS=""
+          if [ "${{ inputs.real_feeds }}" = "true" ]; then
+            ARGS="$ARGS --real-feeds"
+          fi
+          if [ "${{ inputs.no_known_failures }}" = "true" ]; then
+            ARGS="$ARGS --no-known-failures"
+          fi
+          ./scripts/run-tests.sh -v $ARGS \
+            --cov=custom_components/gtfs2 \
+            --cov-report=term-missing \
+            --cov-report=xml \
+            --junitxml=junit.xml
+
+      - name: Publish the results summary
+        # Runs even on failure: a red run is exactly when the breakdown is wanted.
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import xml.etree.ElementTree as ET, pathlib
+          p = pathlib.Path("junit.xml")
+          print("### Python ${{ matrix.python }}\n")
+          if not p.exists():
+              print("No results were produced -- the suite did not get as far as running.")
+              raise SystemExit
+          suite = ET.parse(p).getroot()
+          if suite.tag == "testsuites":
+              suite = suite.find("testsuite")
+          g = lambda k: int(suite.get(k, 0))
+          total, fail, err = g("tests"), g("failures"), g("errors")
+
+          # junit folds xfail into "skipped", so the top-level skipped count is
+          # 18 on a perfectly green run. Only pytest.skip is a genuine skip; the
+          # distinction is the whole point of the warning below.
+          xfail = real_skip = 0
+          for case in suite.iter("testcase"):
+              for sk in case.findall("skipped"):
+                  if sk.get("type") == "pytest.xfail":
+                      xfail += 1
+                  else:
+                      real_skip += 1
+          passed = total - fail - err - xfail - real_skip
+
+          print(f"- **{passed} passed**, {fail} failed, {err} errored")
+          print(f"- {xfail} known reproductions still failing as expected "
+                "(see `tests/known_failures.py`)")
+          if real_skip:
+              print(f"\n> **{real_skip} test(s) genuinely skipped.** The suite is written "
+                    "to have none, so this points at the environment -- most likely "
+                    "libfaketime missing, which quietly removes the clock-dependent tests.")
+          if fail or err:
+              print("\n> A failure here is either a real regression or a reproduction that "
+                    "started passing. If upstream fixed something, delete its line from "
+                    "`tests/known_failures.py` -- strict xfail turns an unexpected pass "
+                    "into a failure on purpose.")
+          PY
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: results-py${{ matrix.python }}
+          path: |
+            junit.xml
+            coverage.xml
+          if-no-files-found: warn

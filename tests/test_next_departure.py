@@ -128,22 +128,30 @@ async def test_unknown_origin_yields_empty_dict(hass, make_schedule, make_data):
     assert get_next_departure(hass, data) == {}
 
 
-async def test_offset_moves_the_window_forward(hass, make_schedule, make_data):
+async def test_offset_moves_the_window_forward(
+    hass, make_schedule, make_data, fake_clock
+):
     """``offset`` shifts "now", so a departure inside the offset is skipped.
 
     Pins existing behaviour. The offset exists so a user can exclude departures
     they could not physically reach, which only works if it actually filters.
+
+    The clock is pinned because this test needs 90 minutes of headroom before
+    midnight: a departure 90 minutes out rolls into the next service day if the
+    run starts after 22:30, which is a different code path. It used to call
+    ``pytest.skip`` in that window, so on a nightly schedule the offset filter
+    was simply untested for part of the year -- silently, and in exactly the way
+    that makes a green run mean less than it appears to.
     """
     # Home Assistant's clock, not the process's. The test runner pins TZ=UTC so
     # that a faked instant is unambiguous, which makes a naive now() differ from
     # the timezone the feed and the integration are working in.
     import homeassistant.util.dt as dt_util
 
+    fake_clock("2026-07-27 16:00:00")  # midday in America/Toronto
     now = dt_util.now()
     soon = (now + datetime.timedelta(minutes=20)).strftime("%H:%M:00")
     later = (now + datetime.timedelta(minutes=90)).strftime("%H:%M:00")
-    if not (now.hour < 22):
-        pytest.skip("run needs headroom before midnight; this is a next-day path")
 
     schedule, name = make_schedule(
         calendar=[_service_running_today()],

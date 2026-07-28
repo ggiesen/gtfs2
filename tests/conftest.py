@@ -54,6 +54,15 @@ def pytest_addoption(parser):
             "the data changes underneath you, so it has no place in a CI gate."
         ),
     )
+    parser.addoption(
+        "--no-known-failures",
+        action="store_true",
+        default=False,
+        help=(
+            "Ignore tests/known_failures.py and report the reproductions as "
+            "plain failures instead of expected ones."
+        ),
+    )
 
 
 def pytest_configure(config):
@@ -64,6 +73,25 @@ def pytest_configure(config):
 
 
 def pytest_collection_modifyitems(config, items):
+    """Apply the real-feed gate and the known-failure registry.
+
+    Both live in one hook because pytest takes a single definition per module:
+    a second ``def pytest_collection_modifyitems`` further down would silently
+    rebind the name and disable everything the first one did.
+
+    The known-failure markers are **strict**, so a listed reproduction that
+    starts passing fails the run rather than passing quietly. That is what makes
+    a green result mean "nothing regressed *and* nothing was fixed without the
+    registry being updated". See ``tests/known_failures.py``.
+    """
+    if not config.getoption("--no-known-failures"):
+        from .known_failures import KNOWN_FAILURES
+
+        for item in items:
+            reason = KNOWN_FAILURES.get(item.nodeid)
+            if reason is not None:
+                item.add_marker(pytest.mark.xfail(reason=reason, strict=True))
+
     if config.getoption("--real-feeds"):
         return
     skip = pytest.mark.skip(reason="needs --real-feeds (network, large downloads)")

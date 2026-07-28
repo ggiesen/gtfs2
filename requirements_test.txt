@@ -17,6 +17,11 @@ protobuf
 # reaching the network.
 responses>=0.25
 
+# Coverage reporting, used by the CI workflow. Nothing above pulls it in
+# transitively, so without this line a fresh environment fails the moment
+# --cov is passed.
+pytest-cov>=5.0
+
 # Note on Python versions. Home Assistant 2026.7.x requires Python >= 3.14.2, and
 # pytest-homeassistant-custom-component pins an exact HA version, so on an older
 # interpreter pip silently resolves *backwards*: Python 3.12 gets HA 2025.1.4,
