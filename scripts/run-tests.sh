@@ -19,7 +19,25 @@
 # test sit at "01:30 local on a spring-forward morning".
 set -euo pipefail
 
-PYTHON="${PYTHON:-./.venv/bin/python}"
+# Prefer a local virtualenv when one exists, since that is the usual developer
+# setup, but fall back to whatever python is on PATH. Hardcoding ./.venv made the
+# script unusable anywhere without one -- CI, or a contributor using uv, pyenv or
+# a system install -- and the failure was a bare "No such file or directory" and
+# exit 127 rather than anything that named the cause.
+if [ -z "${PYTHON:-}" ]; then
+  if [ -x ./.venv/bin/python ]; then
+    PYTHON=./.venv/bin/python
+  elif command -v python3 >/dev/null 2>&1; then
+    PYTHON=python3
+  else
+    PYTHON=python
+  fi
+fi
+
+if ! command -v "$PYTHON" >/dev/null 2>&1 && [ ! -x "$PYTHON" ]; then
+  echo "no usable interpreter: PYTHON=$PYTHON is neither on PATH nor executable" >&2
+  exit 1
+fi
 
 for candidate in \
   /usr/lib/x86_64-linux-gnu/faketime/libfaketime.so.1 \
