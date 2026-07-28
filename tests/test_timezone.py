@@ -195,21 +195,28 @@ async def test_daily_service_yields_a_future_departure_when_utc_has_rolled_over(
 
 
 async def test_calendar_feed_start_and_end_dates_use_the_local_date(
-    hass, make_schedule, make_data, timezone_behind_utc
+    hass, make_schedule, make_data, fake_clock
 ):
     """FAILS ON MAIN -- the validity-window comparison is also UTC.
 
     A calendar.txt service whose validity window ends *today* in local terms.
     The query filters with ``calendar.end_date >= date('now')``, in UTC, so in a
-    timezone ahead of UTC the window looks expired a day early and service
+    timezone behind UTC the window looks expired a day early and service
     disappears while the timetable still lists it.
 
     Feeds with short validity windows make this visible: the Metrolinx GO feed is
     valid for roughly six weeks, so its final day is reached often.
 
-    Requires a timezone *behind* UTC, so it skips for roughly half of each UTC
-    day. Being ahead of UTC produces the opposite symptom, covered above.
+    The condition is *created* here rather than waited for. An earlier version of
+    this test took whichever timezone happened to be behind UTC at the moment of
+    the run, and so skipped for roughly half of each UTC day -- meaning whether
+    the bug got reported depended on when CI fired. Pinning the clock inside the
+    skew window makes it fire every time.
     """
+    # 02:00 UTC on the 28th is 22:00 on the 27th in Toronto: UTC has rolled over,
+    # local has not. That is the whole condition under test.
+    fake_clock("2026-07-28 02:00:00")
+    timezone_behind_utc = "America/Toronto"
     await hass.config.async_set_time_zone(timezone_behind_utc)
     local_today, _ = _dates_in(timezone_behind_utc)
 

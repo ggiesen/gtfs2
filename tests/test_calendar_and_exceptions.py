@@ -18,9 +18,39 @@ from __future__ import annotations
 
 import datetime
 
+import pytest
+
 from custom_components.gtfs2.gtfs_helper import get_next_departure
 
 from .fixtures.gtfs_feed import CalendarEntry, Trip
+
+#: Midday in the feed's timezone, well inside the builder's default validity
+#: window. The exact instant does not matter; that it is *fixed* does.
+PINNED_INSTANT = "2026-07-27 16:00:00"
+
+
+@pytest.fixture(autouse=True)
+def _pin_the_clock(fake_clock):
+    """Run every test in this file at a fixed instant.
+
+    These tests compare dates the test computes in Python against dates the
+    integration computes in SQLite. Python sees Home Assistant's timezone;
+    SQLite's ``date('now')`` is UTC. For most of the day those agree and the
+    tests pass. Once local time crosses into the window where UTC has already
+    rolled over to tomorrow -- after 20:00 in Toronto -- they disagree, and four
+    of the five tests here fail with no code change.
+
+    That is the #166 skew showing up in the harness rather than in a
+    reproduction, and it is the worst kind of failure to leave in a suite: it
+    depends on what time the run started, so it looks like flakiness and trains
+    people to re-run rather than read. ``test_timezone.py`` is where that skew is
+    deliberately exercised.
+
+    Pinning the clock costs a dependency on libfaketime -- without it these skip
+    rather than run at a random hour -- and buys a result that does not depend on
+    when CI happens to fire.
+    """
+    fake_clock(PINNED_INSTANT)
 
 
 def _all_week(service_id: str = "S1") -> CalendarEntry:
