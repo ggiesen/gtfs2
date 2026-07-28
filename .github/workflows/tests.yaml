@@ -144,22 +144,35 @@ jobs:
           # junit folds xfail into "skipped", so the top-level skipped count is
           # 18 on a perfectly green run. Only pytest.skip is a genuine skip; the
           # distinction is the whole point of the warning below.
-          xfail = real_skip = 0
+          #
+          # The real-feed tier is skipped by design unless --real-feeds is
+          # passed, so those skips are expected rather than a fault. They are
+          # counted separately by node id so a genuine skip elsewhere still
+          # stands out.
+          real_feeds_requested = "${{ inputs.real_feeds }}" == "true"
+          xfail = real_skip = feed_skip = 0
           for case in suite.iter("testcase"):
+              is_feed = "test_real_feeds" in (case.get("classname") or "")
               for sk in case.findall("skipped"):
                   if sk.get("type") == "pytest.xfail":
                       xfail += 1
+                  elif is_feed and not real_feeds_requested:
+                      feed_skip += 1
                   else:
                       real_skip += 1
-          passed = total - fail - err - xfail - real_skip
+          passed = total - fail - err - xfail - real_skip - feed_skip
 
           print(f"- **{passed} passed**, {fail} failed, {err} errored")
           print(f"- {xfail} known reproductions still failing as expected "
                 "(see `tests/known_failures.py`)")
+          if feed_skip:
+              print(f"- {feed_skip} real-feed tests skipped (opt-in; re-run with "
+                    "the *real feeds* option to exercise live agency data)")
           if real_skip:
-              print(f"\n> **{real_skip} test(s) genuinely skipped.** The suite is written "
-                    "to have none, so this points at the environment -- most likely "
-                    "libfaketime missing, which quietly removes the clock-dependent tests.")
+              print(f"\n> **{real_skip} test(s) genuinely skipped.** Outside the opt-in "
+                    "real-feed tier the suite is written to have none, so this points at "
+                    "the environment -- most likely libfaketime missing, which quietly "
+                    "removes the clock-dependent tests.")
           if fail or err:
               print("\n> A failure here is either a real regression or a reproduction that "
                     "started passing. If upstream fixed something, delete its line from "

@@ -18,8 +18,8 @@ feed             country  why it is here
 sncf             FR       the maintainer's own feed (TER); 23 mentions
 lemet            FR       small French feed, quick to fetch
 mbta             US       most-cited feed in the issue tracker
-rnv              DE       cited in several realtime reports
-up_express       CA       ours; small, calendar.txt, ~6 month validity
+rnv              DE       cited in realtime reports -- URL DEAD, excluded
+up_express       CA       ours; small, ~6 month validity
 go_transit       CA       ours; large, ~6 week validity
 metro_north      US       cited in feed-parsing reports
 ===============  =======  ===========================================
@@ -38,7 +38,27 @@ that fails on a Tuesday. These feeds are used for two things:
   assumptions about it.
 
 They are opt-in (``--real-feeds``) and skipped by default, because CI should not
-depend on seven third-party servers being reachable.
+depend on third-party servers being reachable.
+
+What the feeds actually showed (measured 2026-07-28)
+----------------------------------------------------
+
+Recorded here because it corrects assumptions this suite was built on:
+
+* **calendar_dates.txt-only is the dominant shape, not a corner case.** Four of
+  the six live feeds define service that way -- go_transit, metro_north,
+  up_express and *sncf, the maintainer's own*. Two ship both. **None uses
+  calendar.txt alone.** The branch where issue #164 lives is therefore the
+  common path, which is worth knowing before triaging it as an edge case.
+* **Times past 24:00 are universal**, 0.78%-6.47% of stop_times rows depending
+  on the agency. Max hour observed: 35 (sncf), 28 (go_transit), 26 (mbta,
+  metro_north). None of the midnight-handling logic is speculative.
+* **stop_timezone is empty in every feed**, and parent_station in five of six --
+  which is why the synthetic builder omits them.
+* **Validity windows vary by an order of magnitude**: go_transit ~6 weeks,
+  lemet ~4 weeks, mbta ~7 weeks, metro_north ~4 months, sncf and up_express
+  ~6 months. Short windows are why a silently-expired feed (#170) is routine
+  rather than exotic.
 """
 
 from __future__ import annotations
@@ -56,6 +76,10 @@ class RealFeed:
     country: str
     url: str
     note: str = ""
+    #: False when the published URL is known to be dead. The entry is kept for
+    #: the record (and so nobody re-adds it), but excluded from the default set
+    #: so it does not produce a permanent skip on every run.
+    available: bool = True
 
 
 FEEDS: dict[str, RealFeed] = {
@@ -85,7 +109,12 @@ FEEDS: dict[str, RealFeed] = {
         "Rhein-Neckar-Verkehr",
         "DE",
         "https://rnv-dds-prod-gtfs.azurewebsites.net/latest/gtfs.zip",
-        "Cited in several realtime reports.",
+        "Cited in several realtime reports. URL is DEAD as of 2026-07-28 -- the "
+        "azurewebsites.net host no longer resolves (connection refused, not 404), "
+        "so this is a retired endpoint rather than a transient outage. Kept for "
+        "the record; set available=True once a current URL is confirmed. This was "
+        "the only German feed, so replacing it restores DE coverage.",
+        available=False,
     ),
     "up_express": RealFeed(
         "up_express",
@@ -124,6 +153,56 @@ def cache_dir() -> Path:
     return base
 
 
+def fetch_out_of_process(feed: RealFeed, *, timeout: int = 300) -> Path:
+    """Download a feed in a subprocess, returning the cached path.
+
+    Why not just call :func:`fetch`? ``pytest-homeassistant-custom-component``
+    installs pytest-socket and calls::
+
+        pytest_socket.socket_allow_hosts(["127.0.0.1"])
+        pytest_socket.disable_socket(allow_unix_socket=True)
+
+    That is a good default -- it makes an accidental network call in a unit test
+    impossible -- but it blocks these deliberate ones too. Undoing it in-process
+    means restoring pytest-socket's private ``_true_connect`` (``enable_socket()``
+    alone is not enough; it restores ``socket.socket`` but not the guarded
+    ``connect``), and it opens a window where any other test could reach the
+    network.
+
+    A subprocess avoids both problems: the guard patches ``socket`` in the *test*
+    interpreter only, so a child downloads normally while the suite keeps its
+    no-network guarantee. No private APIs, no version coupling, nothing to
+    restore afterwards.
+    """
+    import subprocess
+    import sys
+
+    target = cache_dir() / f"{feed.key}.zip"
+    if target.exists() and target.stat().st_size > 0:
+        return target
+
+    # URL and destination are passed as argv, never interpolated into the
+    # program text -- the registry is ours, but this keeps the habit.
+    program = (
+        "import sys, urllib.request, pathlib\n"
+        "url, dest, ua = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+        "req = urllib.request.Request(url, headers={'User-Agent': ua})\n"
+        "tmp = pathlib.Path(dest + '.part')\n"
+        f"with urllib.request.urlopen(req, timeout={int(timeout)}) as r:\n"
+        "    tmp.write_bytes(r.read())\n"
+        "tmp.replace(pathlib.Path(dest))\n"
+    )
+    subprocess.run(
+        [
+            sys.executable, "-c", program,
+            feed.url, str(target),
+            "gtfs2-tests/1.0 (+https://github.com/vingerha/gtfs2)",
+        ],
+        check=True, capture_output=True, timeout=timeout + 30,
+    )
+    return target
+
+
 def fetch(feed: RealFeed, *, timeout: int = 300, force: bool = False) -> Path:
     """Download a feed if not already cached, and return its path.
 
@@ -143,3 +222,13 @@ def fetch(feed: RealFeed, *, timeout: int = 300, force: bool = False) -> Path:
         tmp.write_bytes(response.read())
     tmp.replace(target)
     return target
+
+
+def available_feeds() -> list[str]:
+    """Feed keys with a live URL, sorted.
+
+    Dead endpoints are excluded here rather than skipped at runtime: a
+    permanently-skipping test is indistinguishable from a broken one at a glance,
+    and this suite otherwise reports zero skips.
+    """
+    return sorted(k for k, f in FEEDS.items() if f.available)

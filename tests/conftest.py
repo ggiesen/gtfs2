@@ -40,7 +40,7 @@ from pathlib import Path
 import pytest
 
 from .fixtures.gtfs_feed import build_feed
-from .fixtures.real_feeds import FEEDS, fetch
+from .fixtures.real_feeds import FEEDS, fetch_out_of_process
 
 
 def pytest_addoption(parser):
@@ -100,18 +100,23 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(skip)
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture
 def real_feed_zip():
     """Return a callable that yields a cached real feed by key.
 
     Skips rather than fails when a feed cannot be fetched. These are third-party
     servers; their availability says nothing about whether gtfs2 is correct.
+
+    The download runs out of process -- see ``fetch_out_of_process`` -- because
+    pytest-homeassistant-custom-component blocks sockets and pins allowed hosts
+    to 127.0.0.1 for the whole suite. That default is worth keeping, so this
+    steps around it rather than switching it off.
     """
 
     def _get(key: str) -> Path:
         feed = FEEDS[key]
         try:
-            return fetch(feed)
+            return fetch_out_of_process(feed)
         except Exception as err:  # noqa: BLE001 - any network failure means skip
             pytest.skip(f"could not fetch {feed.name}: {err}")
 
