@@ -24,9 +24,13 @@ from custom_components.gtfs2.gtfs_helper import get_next_departure
 
 from .fixtures.gtfs_feed import CalendarEntry, Trip
 
-#: Midday in the feed's timezone, well inside the builder's default validity
-#: window. The exact instant does not matter; that it is *fixed* does.
-PINNED_INSTANT = "2026-07-27 16:00:00"
+#: 06:00 in America/Toronto, well inside the builder's default validity window.
+#:
+#: Early morning rather than midday on purpose: the issue #164 shapes below need
+#: "now" to precede the trip's clock time, or today's row is filtered out as past
+#: and the bug hides. Everything else in this file uses late-evening trips, which
+#: are unaffected.
+PINNED_INSTANT = "2026-08-02 10:00:00"
 
 
 @pytest.fixture(autouse=True)
@@ -153,20 +157,31 @@ async def test_calendar_dates_only_feed_places_todays_and_tomorrows_trips_correc
 async def test_calendar_dates_only_feed_labels_a_next_day_departure_as_tomorrow(
     hass, make_schedule, make_data, tomorrow
 ):
-    """FAILS ON MAIN -- issue #164.
+    """FAILS ON MAIN -- issue #164, the "no service today" shape.
 
-    A calendar_dates-only feed where the *only* service runs tomorrow. The next
-    departure is therefore genuinely tomorrow's, and the ``day`` attribute must
-    say so: automations and dashboards use it to decide whether a departure is
-    imminent or a day away.
+    A calendar_dates-only feed where the *only* service runs tomorrow. This is
+    the UP Express suspension shape: Metrolinx correctly published zero trips
+    for 2026-07-25 and 2026-07-26, and the sensor still advertised a full
+    timetable on those days.
 
-    On main the departure is returned but labelled ``today``. The attribution
-    logic decides a trip belongs to the next service day partly by testing
-    ``origin_depart_date != '1970-01-01'`` -- the epoch marker pinned in
+    Two things are wrong on main. The ``day`` attribute says ``today`` for a
+    departure that is genuinely tomorrow's, and -- worse -- ``next_departures``
+    contains an entry dated *today*, a day the feed defines no service for at
+    all.
+
+    The attribution logic decides a trip belongs to the next service day partly
+    by testing ``origin_depart_date != '1970-01-01'``, the epoch marker pinned in
     ``test_feed_builder``. That marker only distinguishes trips whose *clock
     time* rolls past 24:00; it carries no information about a trip on a later
-    calendar date. calendar.txt feeds have a separate ``tomorrow`` column to
-    cover this, but the calendar_dates-only branch has no equivalent.
+    calendar date. calendar.txt feeds have a separate ``tomorrow`` column for
+    this; the calendar_dates-only branch has no equivalent.
+
+    **The clock is pinned deliberately.** Reproducing needs "now" to be earlier
+    than the trip's clock time, so that today's slot is still a candidate. Run
+    after 08:00 local and today's row is filtered out as past, only tomorrow's
+    survives, and everything looks correct. An earlier version of this test did
+    not pin the clock and therefore passed all afternoon -- which is very likely
+    why this could not be reproduced on request.
     """
     schedule, name = make_schedule(
         calendar=None,
@@ -181,10 +196,69 @@ async def test_calendar_dates_only_feed_labels_a_next_day_departure_as_tomorrow(
         "departure at all with include_tomorrow set"
     )
     assert result["trip_id"] == "TOMORROW"
+
+    # The sharper symptom: a departure dated today, on a day with no service.
+    import homeassistant.util.dt as dt_util
+
+    ha_today = dt_util.now().date()
+    dated_today = [
+        stamp for stamp in (result.get("next_departures") or [])
+        if _local_date(stamp, hass) == ha_today
+    ]
+    assert not dated_today, (
+        f"the feed defines service only for {tomorrow}, but these departures "
+        f"are dated today ({ha_today}): {dated_today}. This is what makes a "
+        "suspended service day still show a full timetable (issue #164)."
+    )
     assert result["day"] == "tomorrow", (
         f"the only service runs tomorrow, but the departure is labelled "
         f"{result['day']!r} (issue #164). Consumers cannot tell a departure a "
         "day away from an imminent one."
+    )
+
+
+async def test_calendar_dates_only_feed_does_not_overwrite_todays_trip_id(
+    hass, make_schedule, make_data, today, tomorrow
+):
+    """FAILS ON MAIN -- issue #164, the "same clock time" shape.
+
+    Today and tomorrow each run a trip at 08:00 with different trip_ids, which
+    is the ordinary case for a feed that redefines service per day. Today's
+    08:00 departure must carry today's trip_id.
+
+    On main both rows come back as ``TOMORROW_0800``. The calendar_dates half of
+    the UNION orders by ``calendar_date``, so tomorrow's row overwrites today's
+    at the same departure time -- the two are indistinguishable because
+    ``origin_depart_date`` is the degenerate 1970-01-01 for both.
+
+    This is the more common shape than the suspension case, and the more
+    deceptive: the *times* are right, so a dashboard looks correct while the
+    trip_id, headsign and route it names belong to the wrong service day. It is
+    invisible whenever consecutive days share a timetable, which is most days.
+
+    Same clock caveat as above: "now" must precede 08:00 or today's row is
+    filtered out as past and there is nothing left to overwrite.
+    """
+    schedule, name = make_schedule(
+        calendar=None,
+        calendar_dates=[("S_TODAY", today, 1), ("S_TOMORROW", tomorrow, 1)],
+        trips=[
+            _trip("TODAY_0800", "S_TODAY", "08:00:00"),
+            _trip("TOMORROW_0800", "S_TOMORROW", "08:00:00"),
+        ],
+    )
+    result = get_next_departure(hass, make_data(schedule, name, include_tomorrow=True))
+
+    assert result, "expected a departure from a calendar_dates-only feed"
+    assert result["trip_id"] == "TODAY_0800", (
+        f"the next departure is today's 08:00, but it is labelled with "
+        f"{result['trip_id']!r} -- tomorrow's trip. Tomorrow's row overwrites "
+        "today's at the same clock time (issue #164)."
+    )
+    trip_ids = result.get("next_departures_trip_id") or []
+    assert trip_ids[:2] != ["TOMORROW_0800", "TOMORROW_0800"], (
+        f"both listed departures carry the same trip_id {trip_ids[:2]}, so "
+        "today's service day is reported with tomorrow's trip"
     )
 
 

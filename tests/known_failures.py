@@ -45,6 +45,14 @@ KNOWN_FAILURES: dict[str, str] = {
     "tests/test_timezone.py::test_calendar_feed_start_and_end_dates_use_the_local_date": (
         "#166: calendar validity windows expire a day early behind UTC"
     ),
+    "tests/test_calendar_and_exceptions.py::test_calendar_dates_only_feed_labels_a_next_day_departure_as_tomorrow": (
+        "#164: calendar_dates-only feed with service ONLY tomorrow still lists a "
+        "departure dated today and labels it day=today"
+    ),
+    "tests/test_calendar_and_exceptions.py::test_calendar_dates_only_feed_does_not_overwrite_todays_trip_id": (
+        "#164: tomorrow's row overwrites today's at the same clock time, so "
+        "today's departure carries tomorrow's trip_id"
+    ),
     "tests/test_calendar_and_exceptions.py::test_calendar_dates_removal_suppresses_tomorrows_departure": (
         "unquoted date literal: SQLite reads 2026-07-28 as arithmetic (=1991), "
         "so calendar_dates removals never match and cancelled service is offered"
