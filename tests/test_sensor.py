@@ -30,7 +30,7 @@ from custom_components.gtfs2.const import (
 from custom_components.gtfs2.gtfs_helper import get_next_departure
 from custom_components.gtfs2.sensor import GTFSDepartureSensor, GTFSLocalStopSensor
 
-from .fixtures.gtfs_feed import CalendarEntry, Trip
+from .fixtures.gtfs_feed import CalendarEntry, Route, Trip
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -507,3 +507,61 @@ async def test_local_stop_sensor_without_departures_is_quiet(hass, make_coordina
     sensor = GTFSLocalStopSensor(stop, coordinator, "Local")
 
     assert sensor.extra_state_attributes["next_departures_lines"] == {}
+
+
+async def test_icon_follows_the_route_type(hass, make_schedule, make_data, make_coordinator):
+    """The icon is chosen from the route's type, not a fixed default.
+
+    Pins behaviour nothing else could see. ``ICON`` is ``mdi:train`` and
+    ``ICONS[2]`` is *also* ``mdi:train``, so every existing test -- which all use
+    ``route_type="2"`` -- would pass with the lookup replaced by the bare
+    default. Replacing ``ICONS.get(self._route.route_type, ICON)`` with ``ICON``
+    left the whole suite green.
+
+    A bus route is the cheapest way to tell the two apart, and it is worth
+    telling apart: on a mixed feed the icon is how a user distinguishes a bus
+    departure from a train at a glance.
+    """
+    from custom_components.gtfs2.const import ICON, ICONS
+
+    assert ICONS[2] == ICON, (
+        "this test assumes rail's icon equals the default, which is why a "
+        "non-rail route_type is needed; that assumption no longer holds"
+    )
+
+    every_day = CalendarEntry(
+        service_id="S1", monday=1, tuesday=1, wednesday=1, thursday=1,
+        friday=1, saturday=1, sunday=1,
+    )
+    schedule, name = make_schedule(
+        routes=[Route(route_type=3)],  # bus
+        calendar=[every_day],
+        trips=[
+            Trip(
+                trip_id="T1",
+                service_id="S1",
+                stop_times=[
+                    ("STOP_A", "23:50:00", "23:50:00"),
+                    ("STOP_B", "23:59:00", "23:59:00"),
+                ],
+            )
+        ],
+    )
+    # route_type 2 matches stops by name with a LIKE; every other type matches
+    # by stop_id, so the bus feed needs IDs here.
+    departure = get_next_departure(
+        hass,
+        make_data(schedule, name, route_type="3",
+                  origin="STOP_A", destination="STOP_B"),
+    )
+    assert departure, "precondition: the bus feed should yield a departure"
+
+    sensor = GTFSDepartureSensor(
+        make_coordinator(schedule=schedule, next_departure=departure,
+                         route_type="3", origin="STOP_A", destination="STOP_B")
+    )
+    assert sensor.icon == ICONS[3] == "mdi:bus", (
+        f"a route_type 3 (bus) service should use {ICONS[3]!r}, got "
+        f"{sensor.icon!r}. The icon is being taken from the default rather than "
+        "the route type."
+    )

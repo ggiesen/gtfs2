@@ -167,3 +167,79 @@ async def test_offset_moves_the_window_forward(
     # With a 45 minute offset it is behind the window and the later one wins.
     data = make_data(schedule, name, offset=45)
     assert get_next_departure(hass, data)["trip_id"] == "LATER"
+
+
+async def test_include_tomorrow_false_suppresses_tomorrows_departures(
+    hass, make_schedule, make_data, fake_clock
+):
+    """With ``include_tomorrow`` off, only today's departures are offered.
+
+    Pins existing behaviour that nothing else covered: forcing the flag on made
+    no test fail, so the option could have been ignored entirely and the suite
+    would have stayed green. It is a user-facing setting, and a user who turns
+    it off is asking not to see a departure that is a day away.
+
+    The clock is pinned late so today's 23:50 trip is still ahead and tomorrow's
+    instance of the same trip is a genuine candidate; otherwise there is nothing
+    for the flag to suppress.
+    """
+    fake_clock("2026-08-02 20:00:00")  # 16:00 America/Toronto
+    every_day = CalendarEntry(
+        service_id="S1", monday=1, tuesday=1, wednesday=1, thursday=1,
+        friday=1, saturday=1, sunday=1,
+    )
+    schedule, name = make_schedule(
+        calendar=[every_day], trips=[_trip_at("T1", "23:50:00", "23:59:00")]
+    )
+
+    with_tomorrow = get_next_departure(
+        hass, make_data(schedule, name, include_tomorrow=True)
+    )
+    without = get_next_departure(
+        hass, make_data(schedule, name, include_tomorrow=False)
+    )
+
+    assert with_tomorrow and without, "both configurations should yield a departure"
+    assert len(without.get("next_departures") or []) < len(
+        with_tomorrow.get("next_departures") or []
+    ), (
+        "include_tomorrow=False returned as many departures as True, so the "
+        f"flag had no effect: {without.get('next_departures')} vs "
+        f"{with_tomorrow.get('next_departures')}"
+    )
+    assert all(
+        d.get("day") != "tomorrow" for d in [without]
+    ), "a departure was labelled tomorrow despite include_tomorrow=False"
+
+
+async def test_next_departure_is_labelled_tomorrow_once_todays_has_gone(
+    hass, make_schedule, make_data, fake_clock
+):
+    """After the last trip of the day, the next one is labelled ``tomorrow``.
+
+    Pins the ``day`` attribute on the calendar.txt path, which nothing else
+    asserted: replacing the literal ``"tomorrow"`` with ``"today"`` in
+    gtfs_helper left the whole suite green. The tests that would have caught it
+    are #164 reproductions, and a strict-xfail test cannot detect a regression
+    because it is already failing.
+
+    Pinned to 23:00 local, after the 08:00 trip has gone, so the next instance
+    is genuinely tomorrow's.
+    """
+    fake_clock("2026-08-03 03:00:00")  # 23:00 on 2026-08-02 in America/Toronto
+    every_day = CalendarEntry(
+        service_id="S1", monday=1, tuesday=1, wednesday=1, thursday=1,
+        friday=1, saturday=1, sunday=1,
+    )
+    schedule, name = make_schedule(
+        calendar=[every_day], trips=[_trip_at("T1", "08:00:00", "09:00:00")]
+    )
+    result = get_next_departure(
+        hass, make_data(schedule, name, include_tomorrow=True)
+    )
+
+    assert result, "expected tomorrow's departure after today's has gone"
+    assert result["day"] == "tomorrow", (
+        f"today's 08:00 has already departed, so the next one is tomorrow's, "
+        f"but it is labelled {result['day']!r}"
+    )
