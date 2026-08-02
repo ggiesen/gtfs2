@@ -89,6 +89,24 @@ KNOWN_FAILURES: dict[str, str] = {
         "name.startswith(stop_id) against a concatenated name, so the sensor "
         "for stop '10' publishes stop '1' departures"
     ),
+    # ---- Datasource download (#168) ---------------------------------------
+    "tests/test_get_gtfs_download.py::test_failed_refresh_destroys_the_existing_datasource": (
+        "#168: remove_datasource runs before the fetch, so a failed download "
+        "leaves the datasource with neither archive nor database"
+    ),
+    "tests/test_get_gtfs_download.py::test_http_error_body_is_not_stored_as_the_feed": (
+        "#168: no raise_for_status, so a 404 error page is stored as the feed "
+        "and get_gtfs returns 'extracting', which the caller cannot tell from "
+        "a real in-progress unpack"
+    ),
+    "tests/test_get_gtfs_download.py::test_a_200_that_is_not_a_zip_is_rejected": (
+        "#168: a maintenance page served with 200 is stored as the archive; "
+        "a status check alone would not catch it"
+    ),
+    "tests/test_get_gtfs_download.py::test_request_has_a_timeout": (
+        "#168: requests.get has no timeout, so a stalled peer pins an executor "
+        "thread indefinitely"
+    ),
     # ---- Config flow -------------------------------------------------------
     "tests/test_config_flow.py::test_datasource_name_is_truncated_at_the_first_dot": (
         "split('.')[0] cuts at the first dot, so 'go_transit.v2' is offered as "
