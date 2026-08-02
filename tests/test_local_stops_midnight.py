@@ -152,7 +152,7 @@ def local_stop_setup(hass, make_schedule, gtfs_dir):
 
 @pytest.mark.parametrize("timezone", list(CITIES))
 async def test_post_midnight_departure_is_filed_under_tomorrow(
-    hass, local_stop_setup, timezone
+    hass, local_stop_setup, fake_clock, timezone
 ):
     """A 24:05 departure belongs to tomorrow, and reads as 00:05.
 
@@ -163,7 +163,16 @@ async def test_post_midnight_departure_is_filed_under_tomorrow(
     morning. The element must therefore carry tomorrow's date and a normalised
     00:05 clock time. Reporting "24:05" or today's date is what #163 and the third
     item in 4c10cc3 describe.
+
+    The clock is pinned because this ran on the ambient one and was therefore
+    date-dependent: Sydney is UTC+10, so at 14:00 UTC it has already crossed
+    midnight, "tomorrow" computed here and the date the coordinator files under
+    refer to different days, and the Sydney case fails. It passed on the day it
+    was written and failed on most others. 10:00 UTC puts Vancouver at 03:00,
+    Paris at 12:00 and Sydney at 20:00 -- all three comfortably inside the same
+    local day.
     """
+    fake_clock("2026-06-10 10:00:00")
     await hass.config.async_set_time_zone(timezone)
     coordinator = local_stop_setup(timezone, "24:05:00")
 

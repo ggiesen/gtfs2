@@ -292,6 +292,10 @@ def fake_clock(faketime_available):
         )
 
     applied: list[str] = []
+    # Whatever the clock was before this test. Usually unset, but the whole
+    # point of scripts/time-sweep.sh is to run the suite under an ambient
+    # FAKETIME, and that value has to survive.
+    previous = os.environ.get("FAKETIME")
 
     def _set(utc_instant: str) -> None:
         """``utc_instant`` is 'YYYY-MM-DD HH:MM:SS', interpreted as UTC."""
@@ -300,7 +304,16 @@ def fake_clock(faketime_available):
 
     yield _set
 
-    os.environ.pop("FAKETIME", None)
+    # Restore, do not delete. Popping unconditionally destroyed an ambient
+    # FAKETIME set by the caller, so the first test to pin the clock silently
+    # returned the *rest of the session* to the real system clock. That made
+    # results order-dependent, and made the time sweep report "identical at
+    # every instant" for the worst possible reason: the instant was being
+    # thrown away a few tests in, so nothing was actually varying.
+    if previous is None:
+        os.environ.pop("FAKETIME", None)
+    else:
+        os.environ["FAKETIME"] = previous
 
 
 def _zone_skewed(direction: int) -> str | None:

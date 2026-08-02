@@ -104,7 +104,7 @@ async def test_service_today_is_found_when_utc_has_already_rolled_over(
 
 
 async def test_daily_service_yields_a_future_departure_when_utc_has_rolled_over(
-    hass, make_schedule, make_data, utc_skewed_timezone
+    hass, make_schedule, make_data, fake_clock
 ):
     """FAILS ON MAIN -- issues #164 and #166 share this root cause.
 
@@ -139,16 +139,27 @@ async def test_daily_service_yields_a_future_departure_when_utc_has_rolled_over(
     basis is wrong, because nothing is selected to attribute. Once #166 is fixed
     this test should be tightened to check the ``day`` field.
     """
+    # Both the instant and the zone are pinned rather than discovered. This test
+    # needs two things at once: UTC and local must disagree about the date, and
+    # enough of the local day must have elapsed to place a departure two hours in
+    # the past without wrapping to yesterday.
+    #
+    # Taking whichever zone happened to be skewed *right now* satisfied the first
+    # and not always the second, so the test skipped itself at some hours -- which
+    # meant a #166 reproduction silently stopped reproducing depending on when CI
+    # ran. Kiritimati at UTC+14 is 06:00 on the 3rd when UTC is 16:00 on the 2nd:
+    # the dates differ, and six hours of local day have passed.
+    fake_clock("2026-08-02 16:00:00")
+    utc_skewed_timezone = "Pacific/Kiritimati"
     await hass.config.async_set_time_zone(utc_skewed_timezone)
     local_today, local_tomorrow = _dates_in(utc_skewed_timezone)
 
-    # The trip must already have gone today, so the *next* instance is tomorrow's
-    # and the labelling is what is under test. Two hours back is safely past
-    # without wrapping to the previous day.
     zone = zoneinfo.ZoneInfo(utc_skewed_timezone)
     local_now = datetime.datetime.now(zone)
-    if local_now.hour < 3:
-        pytest.skip("needs a few hours of elapsed local day to place a past trip")
+    assert local_now.hour >= 3, (
+        f"pinned instant leaves only {local_now.hour}h of local day in "
+        f"{utc_skewed_timezone}; a departure two hours back would wrap to yesterday"
+    )
     departed = (local_now - datetime.timedelta(hours=2)).strftime("%H:%M:00")
 
     schedule, name = make_schedule(
